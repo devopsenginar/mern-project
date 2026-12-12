@@ -132,3 +132,7 @@ dist
 .DS_Store
 
 vagrant/.vagrant
+
+k3s-ansible/.collections
+k3s-ansible/.cache
+k3s-ansible/.venv

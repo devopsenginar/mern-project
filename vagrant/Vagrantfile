@@ -1,0 +1,53 @@
+# frozen_string_literal: true
+
+require "rbconfig"
+
+host_os = RbConfig::CONFIG["host_os"]
+host_cpu = RbConfig::CONFIG["host_cpu"]
+is_mac = host_os.match?(/darwin|mac os/i)
+is_arm = host_cpu.match?(/arm64|aarch64/i)
+
+# Fedora Cloud Vagrant libvirt images per architecture (update release/mirror URL as needed)
+fedora_release = "42"
+fedora_arch = is_arm ? "aarch64" : "x86_64"
+fedora_box_url = "https://download.fedoraproject.org/pub/fedora/linux/releases/#{fedora_release}/Cloud/#{fedora_arch}/images/Fedora-Cloud-Base-Vagrant-libvirt-#{fedora_release}-1.1.#{fedora_arch}.vagrant.libvirt.box"
+
+Vagrant.configure("2") do |config|
+  # Name the box clearly and point directly to the architecture-matched Fedora image
+  config.vm.box = "fedora-#{fedora_release}-#{fedora_arch}"
+  config.vm.box_url = fedora_box_url
+
+  # Forward ports identically on both Mac and Linux
+  config.vm.network "forwarded_port", guest: 8000, host: 8000
+
+  # Sync project files via rsync for consistent Mac + Linux behavior
+  # config.vm.synced_folder ".", "/vagrant", disabled: true
+  # config.vm.synced_folder ".", "/workspace", type: "rsync", rsync__exclude: [".git/"]
+
+  # Configure QEMU (works on macOS via HVF and Linux via KVM/QEMU)
+    config.vm.provider "qemu" do |q|
+    q.smp = 2
+    q.memory = "4096"
+    q.arch = is_arm ? "aarch64" : "x86_64"
+    if is_arm
+        q.machine = is_mac ? "virt,highmem=on,accel=hvf" : "virt,accel=kvm"
+        q.cpu = "host"
+    else
+        q.machine = "q35"
+        q.cpu = "max"
+    end
+    end
+
+  # Optional fallback if someone uses VirtualBox on x86_64
+  config.vm.provider "virtualbox" do |vb|
+    vb.memory = "4096"
+    vb.cpus = 2
+  end
+
+  # Use dnf for Fedora package installation
+  config.vm.provision "shell", inline: <<-SHELL
+    set -euo pipefail
+    # sudo dnf upgrade -y
+    sudo dnf install -y curl git @development-tools
+  SHELL
+end

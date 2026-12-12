@@ -130,3 +130,5 @@ dist
 
 # DS STORE
 .DS_Store
+
+vagrant/.vagrant

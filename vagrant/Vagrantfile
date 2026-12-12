@@ -18,7 +18,7 @@ Vagrant.configure("2") do |config|
   config.vm.box_url = fedora_box_url
 
   # Forward ports identically on both Mac and Linux
-  config.vm.network "forwarded_port", guest: 8000, host: 8000
+  config.vm.network "forwarded_port", guest: 6443, host: 6443
 
   # Sync project files via rsync for consistent Mac + Linux behavior
   # config.vm.synced_folder ".", "/vagrant", disabled: true
@@ -40,8 +40,8 @@ Vagrant.configure("2") do |config|
 
   # Optional fallback if someone uses VirtualBox on x86_64
   config.vm.provider "virtualbox" do |vb|
-    vb.memory = "4096"
-    vb.cpus = 2
+    vb.memory = "8192"
+    vb.cpus = 4
   end
 
   # Use dnf for Fedora package installation
@@ -50,4 +50,5 @@ Vagrant.configure("2") do |config|
     # sudo dnf upgrade -y
     sudo dnf install -y curl git @development-tools
   SHELL
+
 end

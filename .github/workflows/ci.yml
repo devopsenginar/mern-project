@@ -1,0 +1,224 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            server/package-lock.json
+
+      - name: Install client dependencies
+        working-directory: client
+        run: npm ci
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm ci
+
+      - name: Build client
+        working-directory: client
+        run: npm run build
+
+      - name: Upload client build
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-build
+          path: client/build/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Check server syntax
+        run: find server -type f -name '*.mjs' -exec node --check {} \;
+
+  scan:
+    name: Scan dependencies (advisory)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Audit client dependencies
+        run: npm audit --prefix client --audit-level=high
+        continue-on-error: true
+
+      - name: Audit server dependencies
+        run: npm audit --prefix server --audit-level=high
+        continue-on-error: true
+
+  test:
+    name: Cypress end-to-end tests
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install Cypress and client dependencies
+        working-directory: client
+        run: npm ci
+
+      - name: Download client build
+        uses: actions/download-artifact@v4
+        with:
+          name: client-build
+          path: client/build
+
+      - name: Start application stack
+        run: docker compose up --build --detach
+
+      - name: Wait for application services
+        run: |
+          curl -v --fail --retry 30 --retry-all-errors --retry-delay 2 --retry-max-time 120 http://localhost:3000
+          curl -v --fail --retry 30 --retry-all-errors --retry-delay 2 --retry-max-time 120 http://localhost:5050/healthcheck
+
+      - name: Run Cypress end-to-end tests
+        uses: cypress-io/github-action@v6
+        with:
+          working-directory: client
+          install: false
+          command: npx cypress run
+
+      - name: Show application logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop application stack
+        if: always()
+        run: docker compose down --volumes
+
+  container:
+    name: Build and scan container images
+    runs-on: ubuntu-latest
+    needs:
+      - build
+      - scan
+      - test
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download client build
+        uses: actions/download-artifact@v4
+        with:
+          name: client-build
+          path: client/build
+
+      - name: Build client image
+        run: docker build --tag "local/mern-client:${GITHUB_SHA}" ./client
+
+      - name: Build server image
+        run: docker build --tag "local/mern-server:${GITHUB_SHA}" ./server
+
+      - name: Scan client image
+        uses: aquasecurity/trivy-action@v0.36.0
+        continue-on-error: true
+        with:
+          image-ref: local/mern-client:${{ github.sha }}
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Scan server image
+        uses: aquasecurity/trivy-action@v0.36.0
+        continue-on-error: true
+        with:
+          image-ref: local/mern-server:${{ github.sha }}
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Save container images
+        run: docker save --output images.tar "local/mern-client:${GITHUB_SHA}" "local/mern-server:${GITHUB_SHA}"
+
+      - name: Upload container images
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-images
+          path: images.tar
+          retention-days: 1
+
+  publish:
+    name: Publish images to GHCR
+    runs-on: ubuntu-latest
+    needs: container
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download container images
+        uses: actions/download-artifact@v4
+        with:
+          name: container-images
+          path: /tmp/container-images
+
+      - name: Load container images
+        run: docker load --input /tmp/container-images/images.tar
+
+      - name: Set image names
+        id: image-names
+        run: |
+          repository="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish client image
+        env:
+          IMAGE: ghcr.io/${{ steps.image-names.outputs.repository }}-client
+        run: |
+          docker tag "local/mern-client:${GITHUB_SHA}" "$IMAGE:sha-${GITHUB_SHA}"
+          docker tag "local/mern-client:${GITHUB_SHA}" "$IMAGE:latest"
+          docker push "$IMAGE:sha-${GITHUB_SHA}"
+          docker push "$IMAGE:latest"
+
+      - name: Publish server image
+        env:
+          IMAGE: ghcr.io/${{ steps.image-names.outputs.repository }}-server
+        run: |
+          docker tag "local/mern-server:${GITHUB_SHA}" "$IMAGE:sha-${GITHUB_SHA}"
+          docker tag "local/mern-server:${GITHUB_SHA}" "$IMAGE:latest"
+          docker push "$IMAGE:sha-${GITHUB_SHA}"
+          docker push "$IMAGE:latest"

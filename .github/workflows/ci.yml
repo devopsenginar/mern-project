@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  validate:
-    name: Validate and build
+  build:
+    name: Build
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -44,9 +44,28 @@ jobs:
       - name: Check server syntax
         run: find server -type f -name '*.mjs' -exec node --check {} \;
 
-  integration:
-    name: End-to-end tests
+  scan:
+    name: Scan dependencies
     runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Audit client dependencies
+        run: npm audit --prefix client --audit-level=high
+
+      - name: Audit server dependencies
+        run: npm audit --prefix server --audit-level=high
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    needs: build
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -86,54 +105,27 @@ jobs:
         if: always()
         run: docker compose down --volumes
 
-  security:
-    name: Dependency vulnerability scan
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Audit client dependencies
-        run: npm audit --prefix client --audit-level=high
-
-      - name: Audit server dependencies
-        run: npm audit --prefix server --audit-level=high
-
-  images:
-    name: Build, scan, and publish images
+  container:
+    name: Build and scan container images
     runs-on: ubuntu-latest
     needs:
-      - validate
-      - integration
-      - security
-    permissions:
-      contents: read
-      packages: write
+      - build
+      - scan
+      - test
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set image names
-        id: image-names
-        run: |
-          repository="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          echo "repository=$repository" >> "$GITHUB_OUTPUT"
-
       - name: Build client image
-        run: docker build --tag "local/client:${GITHUB_SHA}" ./client
+        run: docker build --tag "local/mern-client:${GITHUB_SHA}" ./client
 
       - name: Build server image
-        run: docker build --tag "local/server:${GITHUB_SHA}" ./server
+        run: docker build --tag "local/mern-server:${GITHUB_SHA}" ./server
 
       - name: Scan client image
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: local/client:${{ github.sha }}
+          image-ref: local/mern-client:${{ github.sha }}
           vuln-type: os,library
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -142,14 +134,47 @@ jobs:
       - name: Scan server image
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: local/server:${{ github.sha }}
+          image-ref: local/mern-server:${{ github.sha }}
           vuln-type: os,library
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
 
+      - name: Save container images
+        run: docker save --output images.tar "local/mern-client:${GITHUB_SHA}" "local/mern-server:${GITHUB_SHA}"
+
+      - name: Upload container images
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-images
+          path: images.tar
+          retention-days: 1
+
+  publish:
+    name: Publish images to GHCR
+    runs-on: ubuntu-latest
+    needs: container
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download container images
+        uses: actions/download-artifact@v4
+        with:
+          name: container-images
+          path: /tmp/container-images
+
+      - name: Load container images
+        run: docker load --input /tmp/container-images/images.tar
+
+      - name: Set image names
+        id: image-names
+        run: |
+          repository="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
+
       - name: Log in to GitHub Container Registry
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -157,21 +182,19 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish client image
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           IMAGE: ghcr.io/${{ steps.image-names.outputs.repository }}-client
         run: |
-          docker tag "local/client:${GITHUB_SHA}" "$IMAGE:sha-${GITHUB_SHA}"
-          docker tag "local/client:${GITHUB_SHA}" "$IMAGE:latest"
+          docker tag "local/mern-client:${GITHUB_SHA}" "$IMAGE:sha-${GITHUB_SHA}"
+          docker tag "local/mern-client:${GITHUB_SHA}" "$IMAGE:latest"
           docker push "$IMAGE:sha-${GITHUB_SHA}"
           docker push "$IMAGE:latest"
 
       - name: Publish server image
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           IMAGE: ghcr.io/${{ steps.image-names.outputs.repository }}-server
         run: |
-          docker tag "local/server:${GITHUB_SHA}" "$IMAGE:sha-${GITHUB_SHA}"
-          docker tag "local/server:${GITHUB_SHA}" "$IMAGE:latest"
+          docker tag "local/mern-server:${GITHUB_SHA}" "$IMAGE:sha-${GITHUB_SHA}"
+          docker tag "local/mern-server:${GITHUB_SHA}" "$IMAGE:latest"
           docker push "$IMAGE:sha-${GITHUB_SHA}"
           docker push "$IMAGE:latest"

@@ -111,7 +111,7 @@ jobs:
         with:
           working-directory: client
           install: false
-          command: npx cypress run --spec "cypress/integration/endToEnd.spec.js"
+          command: npx cypress run
 
       - name: Show application logs on failure
         if: failure()

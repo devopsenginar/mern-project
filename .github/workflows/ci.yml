@@ -53,7 +53,7 @@ jobs:
         run: find server -type f -name '*.mjs' -exec node --check {} \;
 
   scan:
-    name: Scan dependencies (advisory)
+    name: Scan dependencies and secrets
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -71,6 +71,14 @@ jobs:
       - name: Audit server dependencies
         run: npm audit --prefix server --audit-level=high
         continue-on-error: true
+
+      - name: Scan source for secrets
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          exit-code: "1"
 
   test:
     name: Cypress end-to-end tests
